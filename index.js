@@ -526,7 +526,7 @@ client.on('interactionCreate', async interaction => {
       
       await interaction.update({
         embeds: [embed],
-        components: [] // Remove buttons
+        components: buildOpenEmailRows(getOpenEmailButton(interaction.message))
       });
 
     } else if (action === 'block' || action === 'unblock') {
@@ -539,6 +539,7 @@ client.on('interactionCreate', async interaction => {
       // Zoho calls can be slow; acknowledge within Discord's 3 second window
       await interaction.deferUpdate();
       const embed = EmbedBuilder.from(interaction.message.embeds[0]);
+      const openEmailButton = getOpenEmailButton(interaction.message);
 
       if (action === 'block') {
         await blockSender(sender, interaction.user.tag);
@@ -556,6 +557,7 @@ client.on('interactionCreate', async interaction => {
               .setStyle(ButtonStyle.Secondary)
               .setEmoji('↩️')
           );
+        if (openEmailButton) undoRow.addComponents(openEmailButton);
         await interaction.editReply({ embeds: [embed], components: [undoRow] });
 
       } else {
@@ -572,7 +574,7 @@ client.on('interactionCreate', async interaction => {
         embed
           .setColor(0x0099ff)
           .setFooter({ text: `↩️ Unblocked ${sender}${notSpam ? ' · marked Not spam' : ''}` });
-        await interaction.editReply({ embeds: [embed], components: [buildEmailButtons(zohoMessageId)] });
+        await interaction.editReply({ embeds: [embed], components: [buildEmailButtons(zohoMessageId, openEmailButton)] });
       }
 
     } else if (action === 'reply') {
@@ -771,7 +773,7 @@ client.on('interactionCreate', async interaction => {
           
           await originalMessage.edit({
             embeds: [embed],
-            components: [] // Remove buttons since it's now read
+            components: buildOpenEmailRows(getOpenEmailButton(originalMessage))
           });
         }
       } catch (markReadError) {
@@ -811,9 +813,36 @@ client.on('interactionCreate', async interaction => {
   }
 });
 
+function isZohoId(id) {
+  return (typeof id === 'string' || Number.isSafeInteger(id)) && /^[1-9]\d{0,19}$/.test(id);
+}
+
+function buildOpenEmailButton({ messageId, folderId }) {
+  if (!isZohoId(messageId)) return null;
+
+  const folder = isZohoId(folderId) ? folderId : 'inbox';
+  return new ButtonBuilder()
+    .setLabel('Open in Zoho Mail')
+    .setStyle(ButtonStyle.Link)
+    .setURL(`https://mail.zoho.com/zm/#mail/folder/${folder}/p/${messageId}`);
+}
+
+function getOpenEmailButton(message) {
+  const button = message.components.flatMap(row => row.components)
+    .find(component => component.style === ButtonStyle.Link);
+  return button ? ButtonBuilder.from(button) : null;
+}
+
+function buildOpenEmailRows(button) {
+  return button ? [new ActionRowBuilder().addComponents(button)] : [];
+}
+
 // Action buttons on an email notification
-function buildEmailButtons(zohoMessageId) {
-  return new ActionRowBuilder()
+function buildEmailButtons(zohoMessageId, openEmailButton) {
+  const row = new ActionRowBuilder();
+  if (openEmailButton) row.addComponents(openEmailButton);
+
+  return row
     .addComponents(
       new ButtonBuilder()
         .setCustomId(`markread_${zohoMessageId}`)
@@ -900,6 +929,15 @@ function hasUsableEmailPayload(emailData) {
   return Boolean(emailData?.messageId && emailData?.fromAddress && emailData?.subject);
 }
 
+async function sendEmailViaWebhook(content, allowedMentions, embed, openEmailButton) {
+  await axios.post(process.env.DISCORD_WEBHOOK_URL, {
+    content,
+    allowed_mentions: allowedMentions,
+    embeds: [embed.toJSON()],
+    components: buildOpenEmailRows(openEmailButton).map(row => row.toJSON())
+  }, { params: { with_components: true } });
+}
+
 // Enhanced webhook endpoint
 app.post('/webhook/zoho', async (req, res) => {
   try {
@@ -961,7 +999,7 @@ app.post('/webhook/zoho', async (req, res) => {
     const previewContent = `📧 **${senderName}**: ${subjectLine}`.substring(0, 300);
     const noMentions = { parse: [] };
 
-    const row = buildEmailButtons(emailData.messageId);
+    const openEmailButton = buildOpenEmailButton(emailData);
 
     // Send message via Discord bot
     if (client.user && process.env.DISCORD_CHANNEL_ID) {
@@ -971,7 +1009,7 @@ app.post('/webhook/zoho', async (req, res) => {
           content: previewContent,
           allowedMentions: noMentions,
           embeds: [embed],
-          components: [row]
+          components: [buildEmailButtons(emailData.messageId, openEmailButton)]
         });
         
         console.log('✅ Message sent to Discord');
@@ -987,19 +1025,11 @@ app.post('/webhook/zoho', async (req, res) => {
         console.error('❌ Discord error:', error.message);
         
         // Fallback to webhook if bot method fails
-        await axios.post(process.env.DISCORD_WEBHOOK_URL, {
-          content: previewContent,
-          allowed_mentions: noMentions,
-          embeds: [embed.toJSON()]
-        });
+        await sendEmailViaWebhook(previewContent, noMentions, embed, openEmailButton);
         console.log('✅ Message sent via webhook fallback');
       }
     } else {
-      await axios.post(process.env.DISCORD_WEBHOOK_URL, {
-        content: previewContent,
-        allowed_mentions: noMentions,
-        embeds: [embed.toJSON()]
-      });
+      await sendEmailViaWebhook(previewContent, noMentions, embed, openEmailButton);
       console.log('✅ Message sent via webhook');
     }
     
