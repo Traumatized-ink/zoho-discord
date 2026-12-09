@@ -184,8 +184,9 @@ If webhooks aren't available:
 ### Receiving Emails
 When an email arrives in Zoho:
 1. **Discord notification** appears with email details
-2. **Interactive buttons** show: "Mark as Read", "Reply" and "Block Sender"
-3. **Rich formatting** displays sender, subject, and content
+2. **Open in Zoho Mail** opens the original email in your browser.
+3. **Discord actions** let you mark the email as read, reply, or block the sender.
+4. **Rich formatting** displays sender, subject, and content.
 
 ### Mark as Read
 1. **Click "✅ Mark as Read"** button in Discord
